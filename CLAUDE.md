@@ -510,6 +510,19 @@ p4> c6flash        # ~15 s
 Only needed when the C6 firmware changed. P4-only rebuild:
 `idf.py -p COM30 flash monitor`.
 
+### The c6_fw partition rides along with a normal flash
+`prebuilt/c6_fw.bin` is checked in and registered in the root `CMakeLists.txt`
+via `esptool_py_flash_target_image()`, so **any** `idf.py flash` — including the
+VS Code button — writes it at the `c6_fw` offset taken from `partitions.csv`.
+No separate esptool step. You still have to program the C6 itself afterwards
+(`c6boot -d`, `c6flash`), because the C6 has no USB.
+
+Refresh the blob only when the C6 source changes:
+`python tools/flash_c6.py -p COMx` (finds and loads the IDF environment itself
+— no `export.ps1` needed — builds the C6, repacks into `prebuilt/`, writes the
+partition). `--no-build` reuses the C6 build, `--write-only` just re-flashes the
+existing container and needs no IDF at all.
+
 ---
 
 ## Runtime Debugging
