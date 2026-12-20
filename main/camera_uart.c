@@ -8,12 +8,16 @@
 #include <string.h>
 #include <stdio.h>
 #include <ctype.h>
+#include <stdlib.h>
 #include <inttypes.h>
 #include "camera_uart.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
 #include "driver/uart.h"
+#include "driver/pulse_cnt.h"
+#include "esp_rom_sys.h"
+#include "sdkconfig.h"
 #include "esp_log.h"
 #include "tusb.h"   /* CDC-ACM: the command console rides the composite USB device */
 #include "uvc_streaming.h"
@@ -158,6 +162,111 @@ size_t camera_uart_log_snapshot(uint32_t since, char *dst, size_t cap)
     return o;
 }
 
+
+/*
+ * FLIR Tau 2 serial protocol (Tau2/Quark Software IDD, Rev 120, sec 3.2).
+ * Binary, big-endian: 6E | status | reserved | function | bytecount(2) |
+ * CRC1(2) | data[N] | CRC2(2). CRC = CCITT-16 (poly 0x1021) init 0; CRC1 covers
+ * the first 6 bytes, CRC2 covers everything before it (bytes 0..N incl. CRC1).
+ * Default baud 57600 (Dali is 38400), so BAUD,57600 / TDO switch the port.
+ */
+static uint16_t tau_crc(const uint8_t *d, size_t n, uint16_t c)
+{
+    for (size_t i = 0; i < n; i++) {
+        c ^= (uint16_t)d[i] << 8;
+        for (int b = 0; b < 8; b++) {
+            c = (c & 0x8000) ? (uint16_t)((c << 1) ^ 0x1021) : (uint16_t)(c << 1);
+        }
+    }
+    return c;
+}
+
+static esp_err_t tau_send(uint8_t fn, const uint8_t *data, size_t n)
+{
+    uint8_t f[8 + 32 + 2];
+    if (n > 32 || (n & 1)) return ESP_ERR_INVALID_SIZE;   /* byte count must be even */
+    f[0] = 0x6E; f[1] = 0; f[2] = 0; f[3] = fn;
+    f[4] = (uint8_t)(n >> 8); f[5] = (uint8_t)n;
+    uint16_t c1 = tau_crc(f, 6, 0);
+    f[6] = (uint8_t)(c1 >> 8); f[7] = (uint8_t)c1;
+    size_t p = 8;
+    if (n) {
+        memcpy(&f[p], data, n); p += n;
+        uint16_t c2 = tau_crc(f, p, 0);
+        f[p++] = (uint8_t)(c2 >> 8); f[p++] = (uint8_t)c2;
+    }
+    if (uart_write_bytes(UART_PORT, f, p) != (int)p) return ESP_FAIL;
+    char echo[96]; int o = snprintf(echo, sizeof(echo), "TAU TX ->");
+    for (size_t i = 0; i < p && o < (int)sizeof(echo) - 4; i++) o += snprintf(echo + o, sizeof(echo) - o, " %02X", f[i]);
+    ESP_LOGI(TAG, "%s", echo);
+    log_append(echo);
+    return ESP_OK;
+}
+
+static int hexval(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* "FN" or "FN,DATAHEX" (value string is already upper-cased, spaces stripped) */
+static esp_err_t tau_submit(const char *val)
+{
+    uint8_t data[32]; size_t n = 0;
+    int fn_hi = hexval(val[0]), fn_lo = val[0] ? hexval(val[1]) : -1;
+    if (fn_hi < 0 || fn_lo < 0) { log_append("TAU: expected TAU,FN[,DATAHEX]"); return ESP_ERR_INVALID_ARG; }
+    const char *d = (val[2] == ',') ? val + 3 : val + 2;
+    for (; d[0] && d[1] && n < sizeof(data); d += 2) {
+        int h = hexval(d[0]), l = hexval(d[1]);
+        if (h < 0 || l < 0) { log_append("TAU: bad hex data"); return ESP_ERR_INVALID_ARG; }
+        data[n++] = (uint8_t)(h << 4 | l);
+    }
+    return tau_send((uint8_t)(fn_hi << 4 | fn_lo), data, n);
+}
+
+/* Edge counter on a DVP pin for `us` microseconds (PCNT is on the GPIO matrix,
+ * so it can watch a pin the camera controller is already using). */
+static int sig_count(int gpio, int gate_gpio, uint32_t us, bool sleep_ms)
+{
+    pcnt_unit_config_t uc = { .low_limit = -1, .high_limit = 32767 };
+    pcnt_unit_handle_t u = NULL;
+    if (pcnt_new_unit(&uc, &u) != ESP_OK) return -1;
+    pcnt_chan_config_t cc = { .edge_gpio_num = gpio, .level_gpio_num = gate_gpio };
+    pcnt_channel_handle_t ch = NULL;
+    if (pcnt_new_channel(u, &cc, &ch) != ESP_OK) { pcnt_del_unit(u); return -1; }
+    pcnt_channel_set_edge_action(ch, PCNT_CHANNEL_EDGE_ACTION_INCREASE, PCNT_CHANNEL_EDGE_ACTION_HOLD);
+    if (gate_gpio >= 0) {   /* count only while the gate pin is high */
+        pcnt_channel_set_level_action(ch, PCNT_CHANNEL_LEVEL_ACTION_KEEP, PCNT_CHANNEL_LEVEL_ACTION_HOLD);
+    }
+    pcnt_unit_enable(u); pcnt_unit_clear_count(u); pcnt_unit_start(u);
+    int n = 0;
+    if (sleep_ms) {
+        /* poll every tick and accumulate, so counts beyond the 15-bit limit work */
+        int last = 0, cur = 0;
+        TickType_t end = xTaskGetTickCount() + pdMS_TO_TICKS(us / 1000);
+        while ((int32_t)(end - xTaskGetTickCount()) > 0) {
+            vTaskDelay(1);
+            pcnt_unit_get_count(u, &cur);
+            n += (cur >= last) ? (cur - last) : (cur + 32768 - last);
+            last = cur;
+        }
+    } else {
+        esp_rom_delay_us(us);
+        pcnt_unit_get_count(u, &n);
+    }
+    pcnt_unit_stop(u);
+    pcnt_unit_disable(u); pcnt_del_channel(ch); pcnt_del_unit(u);
+    return n;
+}
+
+static void set_baud(uint32_t baud)
+{
+    uart_set_baudrate(UART_PORT, baud);
+    char msg[32]; snprintf(msg, sizeof(msg), "BAUD,%u", (unsigned)baud);
+    cdc_line(msg); log_append(msg);
+}
+
 esp_err_t camera_uart_send(const char *cmd, const char *values)
 {
     if (!cmd || strlen(cmd) != 3) {
@@ -221,6 +330,19 @@ static void rx_task(void *arg)
             asc[ao++] = (buf[i] >= 0x20 && buf[i] < 0x7F) ? (char)buf[i] : '.';
         }
         asc[ao] = '\0';
+        /* A valid Tau 2 reply (6E st 00 fn bc crc1 ...): decode it readably. */
+        if (len >= 8 && buf[0] == 0x6E &&
+            tau_crc(buf, 6, 0) == (uint16_t)((buf[6] << 8) | buf[7])) {
+            char t[96];
+            int o = snprintf(t, sizeof(t), "TAU RX: fn=%02X status=%02X(%s) data=", buf[3], buf[1],
+                             buf[1] == 0 ? "OK" : "ERR");
+            for (int i = 8; i < len - 2 && i < 8 + 16 && o < (int)sizeof(t) - 4; i++)
+                o += snprintf(t + o, sizeof(t) - o, "%02X", buf[i]);
+            ESP_LOGI(TAG, "%s", t);
+            log_append(t);
+            cdc_line(t);
+            continue;
+        }
         ESP_LOGI(TAG, "RX <- %d bytes | \"%s\" | %s", len, asc, hex);
         cdc_line(asc);   /* forward the reply to the CDC COM port */
         log_append(asc); /* and to the web log ring */
@@ -252,6 +374,29 @@ esp_err_t camera_uart_submit_line(const char *line)
         return ESP_ERR_INVALID_ARG;
     }
 
+    /* ---- FLIR Tau 2 local commands (binary protocol, not the Dali ASCII one) ----
+     * BAUD,n    : change camera UART baud (Tau default 57600, Dali 38400)
+     * TAU,FN[,hex data] : raw Tau packet, e.g. TAU,12,0302
+     * TDO       : enable digital output: 57600 baud, XP bus = CMOS, 14-bit CMOS
+     *             (DIGITAL_OUTPUT_MODE 0x12: {03 02} then {06 00}) */
+    if (strcmp(cmd, "BAUD") == 0) {
+        int b = atoi(val);
+        if (b < 1200 || b > 921600) { log_append("BAUD: expected BAUD,<rate>"); return ESP_ERR_INVALID_ARG; }
+        set_baud((uint32_t)b);
+        return ESP_OK;
+    }
+    if (strcmp(cmd, "TAU") == 0) {
+        return tau_submit(val);
+    }
+    if (strcmp(cmd, "TDO") == 0) {
+        static const uint8_t xp_cmos[2] = {0x03, 0x02}, cmos_14[2] = {0x06, 0x00};
+        set_baud(57600);
+        if (s_cam) s_cam->parity_filter = false;   /* a Tau has one phase, not 8-bit/14-bit interleave */
+        esp_err_t r = tau_send(0x12, xp_cmos, 2);
+        vTaskDelay(pdMS_TO_TICKS(300));
+        if (r == ESP_OK) r = tau_send(0x12, cmos_14, 2);
+        return r;
+    }
     /* "BIT" is a LOCAL command (not sent to the camera): switch which
      * interleaved phase is delivered. BIT,8 = 8-bit video (menu),
      * BIT,14 = 14-bit thermal, BIT alone = toggle. */
@@ -290,6 +435,65 @@ esp_err_t camera_uart_submit_line(const char *line)
         const char *msg = inv ? "PCK,1 (falling edge)" : "PCK,0 (rising edge)";
         cdc_line(msg);
         log_append(msg);
+        return ESP_OK;
+    }
+    /* SIG: measure the camera's timing on the DVP pins (rising edges). */
+    if (strcmp(cmd, "SIG") == 0) {
+        int pclk_max = 0;
+        for (int i = 0; i < 20; i++) {          /* 1 ms windows; max = fully inside a line */
+            int n = sig_count(CONFIG_DVP_PCLK_GPIO, -1, 1000, false);
+            if (n > pclk_max) pclk_max = n;
+            vTaskDelay(1);
+        }
+        int pc = sig_count(CONFIG_DVP_PCLK_GPIO, -1, 1000000, true);
+        int pc_h = sig_count(CONFIG_DVP_PCLK_GPIO, CONFIG_DVP_HSYNC_GPIO, 1000000, true);
+        int pc_v = sig_count(CONFIG_DVP_PCLK_GPIO, CONFIG_DVP_VSYNC_GPIO, 1000000, true);
+        int hs = sig_count(CONFIG_DVP_HSYNC_GPIO, -1, 100000, true);
+        int vs = sig_count(CONFIG_DVP_VSYNC_GPIO, -1, 1000000, true);
+        char msg[140];
+        snprintf(msg, sizeof(msg), "SIG pclk/s=%d [hs-high]=%d [vs-high]=%d max/ms=%d hs/100ms=%d vs/s=%d", pc, pc_h, pc_v, pclk_max, hs, vs);
+        cdc_line(msg); log_append(msg);
+        return ESP_OK;
+    }
+    /* PHF,0|1: interleaved-phase classifier off/on (a Tau 2 has no 8-bit/14-bit
+     * phases, so its frames must not be judged by the >0xFF vote).
+     * DBG: print the DVP ISR counters. */
+    if (strcmp(cmd, "PHF") == 0 || strcmp(cmd, "DBG") == 0) {
+        if (!s_cam) return ESP_ERR_INVALID_STATE;
+        char msg[120];
+        if (cmd[0] == 'P') {
+            s_cam->parity_filter = val[0] ? (val[0] == '1') : !s_cam->parity_filter;
+            snprintf(msg, sizeof(msg), "PHF,%d", (int)s_cam->parity_filter);
+        } else {
+            snprintf(msg, sizeof(msg), "DBG get_new=%u fin=%u nofree=%u torn=%u vs=%d hs=%d de=%d pck=%d pf=%d",
+                     (unsigned)s_cam->dbg_get_new_calls, (unsigned)s_cam->dbg_finished,
+                     (unsigned)s_cam->dbg_no_free, (unsigned)s_cam->dbg_torn,
+                     (int)s_cam->vsync_invert, (int)s_cam->hsync_invert, s_cam->de_mode,
+                     (int)s_cam->pclk_invert, (int)s_cam->parity_filter);
+        }
+        cdc_line(msg); log_append(msg);
+        return ESP_OK;
+    }
+    /* LOCAL live framing sweeps (no reflash), for bringing up a new camera:
+     * VSY,0|1 = VSYNC/FRAME_VALID invert, HSY,0|1 = HSYNC invert,
+     * DEM,0|1|2 = data-enable mode (0 = HSYNC/LINE_VALID as DE, 2 = free-run). */
+    if (strcmp(cmd, "VSY") == 0 || strcmp(cmd, "HSY") == 0 || strcmp(cmd, "DEM") == 0) {
+        if (!s_cam) return ESP_ERR_INVALID_STATE;
+        char msg[40];
+        if (cmd[0] == 'V') {
+            bool inv = val[0] ? (val[0] == '1') : !s_cam->vsync_invert;
+            camera_set_vsync_invert(s_cam, inv);
+            snprintf(msg, sizeof(msg), "VSY,%d", inv);
+        } else if (cmd[0] == 'H') {
+            bool inv = val[0] ? (val[0] == '1') : !s_cam->hsync_invert;
+            camera_set_hsync_invert(s_cam, inv);
+            snprintf(msg, sizeof(msg), "HSY,%d", inv);
+        } else {
+            int m = val[0] ? (val[0] - '0') : (s_cam->de_mode + 1) % 3;
+            camera_set_de_mode(s_cam, m);
+            snprintf(msg, sizeof(msg), "DEM,%d", s_cam->de_mode);
+        }
+        cdc_line(msg); log_append(msg);
         return ESP_OK;
     }
     /*

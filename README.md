@@ -9,7 +9,7 @@ An ESP32-P4 captures the camera's raw video and streams it to a PC as a standard
 this not only includes Thermal cameras but all parallel video devices  that output hsync, vsync, pixelclock and d0 to d16 data.
 
 
-**IT IS CURRENTLY** adjusted to work with the Dali D8X3C cameras, i plan on making adapter boards for FLIR tau2 soon and adjust the software to work with it.
+**Supported cameras:** Dali D8X3C (384x288 and 640x480) and **FLIR Tau 2 (336x256, now working)**. The Tau 2 needs its own adapter board (`hardware/tau2 adapter`) and its digital output enabled over the camera UART: send `TDO` (57600 baud, XP bus = CMOS, 14-bit) and then `TAU,01` (SET_DEFAULTS) once so the Tau keeps it across power cycles, then pick 336 x 256. The Tau uses a binary serial protocol rather than the Dali's ASCII one; `TAU,FN,hexdata` sends any raw packet. Tested on a slow (7.5 Hz) 336 core.
 Both the 384x288 and 640x480 Dali cams work out of the same firmware now — the delivered frame size is switched at runtime with `RES,W,H` (from the web UI buttons, the Python viewer, or the CDC console) and the choice is persisted in NVS so the board comes back on the same resolution after a reboot. The USB host can also just commit whichever advertised UVC frame size it wants and the firmware follows. The old sdkconfig-only limit is gone; any `W x H` up to ~500k pixels is accepted, so bringing up a different parallel sensor later is a runtime setting rather than a rebuild.
 
 <img width="902" height="770" alt="python_Bm7e6duyqK" src="https://github.com/user-attachments/assets/4aec61b1-696f-41f5-a50b-d30f818b4785" />

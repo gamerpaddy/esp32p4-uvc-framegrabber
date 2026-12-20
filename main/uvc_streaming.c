@@ -107,7 +107,9 @@ static uvc_fb_t *on_fb_get(void *cb_ctx)
     const uint16_t *raw = NULL;
 
     /* 5 × frame period as timeout so we miss at most a few frames on hiccups. */
-    const uint32_t timeout_ms = (5 * 1000) / CONFIG_THERMAL_FPS;
+    /* Floor of 300 ms: a slow Tau 2 (7.5-9 Hz) has a 111-133 ms frame period, so
+     * 5 x 20 ms would time out on every frame and trip the stall watchdog. */
+    const uint32_t timeout_ms = ((5 * 1000) / CONFIG_THERMAL_FPS) < 300 ? 300 : ((5 * 1000) / CONFIG_THERMAL_FPS);
 
     /*
      * A BULK UVC stream stays COMMITTED after the host app closes / the bus

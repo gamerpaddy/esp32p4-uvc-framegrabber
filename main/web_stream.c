@@ -574,6 +574,7 @@ static esp_err_t index_handler(httpd_req_t *req)
    physical camera model produces garbage frames (see CLAUDE.md). */
 "<div class=bitrow>"
 "<button data-cmd='RES,384,288'>384 x 288</button>"
+"<button data-cmd='RES,336,256'>336 x 256</button>"
 "<button data-cmd='RES,640,480'>640 x 480</button>"
 "</div>"
 

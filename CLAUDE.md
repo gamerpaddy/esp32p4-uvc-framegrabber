@@ -608,3 +608,22 @@ itself, no external config.
 - `esp_video` V4L2 framework -> `esp_cam_ctlr_dvp` directly
 - `esp_cam_sensor` -> gone (no I2C sensor)
 - `main/uvc_controls.c` and `main/uvc_descriptors.h` -> deleted, do not re-add
+
+---
+
+## FLIR Tau 2 (336x256, slow 7.5 Hz) support — WORKS
+
+The same board can take a Tau 2 (CMOS XP bus: CLK, 14-bit data, LINE_VALID,
+FRAME_VALID — mapped onto PCLK/D0..D13/HSYNC/VSYNC). Changes: a third UVC frame
+336x256 (`THERMAL_WIDTH3/HEIGHT3`, frame index 3, also in the viewer and web UI)
+and UVC frame timeout floored at 300 ms (a 9 Hz source has a 111 ms period).
+
+Tau serial is NOT the Dali ASCII protocol: binary `6E st 00 fn bc(2) crc1(2)
+data crc2(2)`, CCITT-16 poly 0x1021 init 0, CRC2 covers bytes 0..N including CRC1
+(verified against the manual's sample). Default 57600 baud. Source:
+`Tau2_Quark_Software_IDD` Rev 120 / Electrical IDD Rev 141 / Tau2 Product Spec.
+Console/viewer commands: `BAUD,57600`, `TAU,FN[,hexdata]`, `TDO` (= 57600 baud +
+DIGITAL_OUTPUT_MODE 0x12 `{03 02}` XP bus = CMOS, then `{06 00}` CMOS = 14-bit).
+No CMOS data is output during FFC, so expect gaps. Polarity of FRAME_VALID vs the
+hardwired `vsync_invert=true` is unverified; if no frames, check `get_new/finished`.
+Persist with `TAU,01` (SET_DEFAULTS) after `TDO`. `TDO` also turns the phase classifier off (`PHF,0`); a Tau has one phase and the classifier otherwise drops partial frames, which showed as the NO SIGNAL checkerboard. Bring-up aids: `SIG` (PCNT edge rates of PCLK/LINE/FRAME_VALID), `DBG`, `VSY/HSY/DEM/PCK`. Lesson: the first bring-up measured PCLK at ~6.3 MHz instead of 10.5 MHz (sheared, ~200 px lines) — that was a board clock-line fault, fixed in hardware, not firmware.

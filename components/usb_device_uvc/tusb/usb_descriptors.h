@@ -203,6 +203,20 @@ enum {
         0                                               /* dwFrameIntervalStep */ \
     ), \
     \
+    /* Frame 3: FLIR Tau 2 336x256 */ \
+    TUD_VIDEO_DESC_CS_VS_FRM_UNCOMPR_CONT( \
+        3,                                              /* bFrameIndex         */ \
+        0,                                              /* bmCapabilities      */ \
+        THERMAL_WIDTH3, THERMAL_HEIGHT3,                /* wWidth, wHeight     */ \
+        THERMAL_WIDTH3 * THERMAL_HEIGHT3 * 2,           /* dwMinBitRate        */ \
+        THERMAL_WIDTH3 * THERMAL_HEIGHT3 * 2 * THERMAL_FPS, /* dwMaxBitRate  */ \
+        THERMAL_WIDTH3 * THERMAL_HEIGHT3 * 2,           /* dwMaxFrameBufferSz  */ \
+        FI(THERMAL_FPS),                                /* dwDefaultInterval   */ \
+        FI(THERMAL_FPS),                                /* dwMinInterval       */ \
+        FI(THERMAL_FPS),                                /* dwMaxInterval       */ \
+        0                                               /* dwFrameIntervalStep */ \
+    ), \
+    \
     /* Bulk endpoint (512-byte packets on HS) */ \
     TUD_VIDEO_DESC_EP_BULK(_epin, 512, 1)
 

@@ -31,6 +31,8 @@
 #define THERMAL_HEIGHT   CONFIG_THERMAL_HEIGHT
 #define THERMAL_WIDTH2   640                     /* frame 2 = alternate    */
 #define THERMAL_HEIGHT2  480
+#define THERMAL_WIDTH3   336                     /* frame 3 = FLIR Tau 2 336 */
+#define THERMAL_HEIGHT3  256
 #define THERMAL_FPS      CONFIG_THERMAL_FPS
 
 /*
@@ -81,11 +83,12 @@ typedef struct {
 
 /* One format (Y16 uncompressed), two frame sizes (640x480 and 384x288). */
 #define UVC_NUM_FORMATS   1
-#define Y16_FRAME_COUNT   2
+#define Y16_FRAME_COUNT   3
 
 static const uvc_frame_info_t uvc_y16_frames[Y16_FRAME_COUNT] = {
     { THERMAL_WIDTH,  THERMAL_HEIGHT,  THERMAL_FPS },   /* frame 1 */
     { THERMAL_WIDTH2, THERMAL_HEIGHT2, THERMAL_FPS },   /* frame 2 */
+    { THERMAL_WIDTH3, THERMAL_HEIGHT3, THERMAL_FPS },   /* frame 3 */
 };
 
 /*

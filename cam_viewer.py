@@ -43,7 +43,7 @@ DEVICE_INDEX = 0
 MAXV = 16383  # 14-bit full scale
 
 # Selectable resolutions (must match the frames advertised by the firmware).
-RESOLUTIONS = [("384 x 288", 384, 288), ("640 x 480", 640, 480)]
+RESOLUTIONS = [("384 x 288", 384, 288), ("336 x 256", 336, 256), ("640 x 480", 640, 480)]
 CLIP_PCT = 0.5  # ignore the outer 5% of pixels (each tail) when measuring the range
 
 # ==== SAVED SETTINGS (rewritten in place by the GUI "Save settings" button) ====
@@ -96,6 +96,9 @@ PALETTES = [
 # Camera command reference: (CMD, value-hint, description). Empty hint = no arg.
 COMMANDS = [
     ("KBD", "F S M C + -", "Keyboard button"),
+    ("TDO", "", "FLIR Tau 2: enable CMOS 14-bit digital out (sets 57600 baud)"),
+    ("BAUD", "38400/57600", "Camera UART baud (Dali 38400, Tau 57600)"),
+    ("TAU", "FN,hexdata", "FLIR Tau 2 raw packet, e.g. 12,0302"),
     ("SSM", "0-1", "Image filtering off/on"),
     ("GSM", "", "Image filter enabled?"),
     ("SEH", "0-1", "Image enhancement off/on"),
