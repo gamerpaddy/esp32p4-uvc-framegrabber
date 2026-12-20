@@ -33,6 +33,7 @@ The WiFi side uses an ESP32-C6 as a companion radio chip, since the P4 has no Wi
 - A thermal camera module with a parallel (DVP) video output
 - The adapter and backpack boards in `hardware/`, in EasyEDA format
 <img width="426" height="396" alt="dllhost_eG323UHLDy" src="https://github.com/user-attachments/assets/e4402bc7-16b3-49dc-9595-201dec9a8353" />
+<img width="900" height="1600" alt="WhatsApp Image 2026-12-20 at 15 43 16" src="https://github.com/user-attachments/assets/3e557106-033c-4a0f-a541-45b6cc15efde" />
 
 <img width="1033" height="892" alt="i_view64_hrC4MG2juw" src="https://github.com/user-attachments/assets/e4b13157-1bfd-4292-b980-a05a3c9026eb" />
 <img width="848" height="603" alt="i_view64_7ESoIM6SvV" src="https://github.com/user-attachments/assets/33219a2a-dd90-4e3e-bed7-25f00c959eec" />
